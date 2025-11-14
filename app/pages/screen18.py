@@ -1,11 +1,21 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-from tkinter import font as tkfont
 from PIL import Image, ImageTk
 import os
 import unicodedata
 
-HEADER_COLOR = '#5b78a8'
+try:
+    from .sidebar_theme import apply_sidebar_theme
+    from .nav_routes import resolve_sidebar_route, SETTINGS_ROUTE
+    from .menu_icon import get_menu_icon
+    from .theme_utils import get_accent_color, get_language, translate_text
+except ImportError:
+    from sidebar_theme import apply_sidebar_theme
+    from nav_routes import resolve_sidebar_route, SETTINGS_ROUTE
+    from menu_icon import get_menu_icon
+    from theme_utils import get_accent_color, get_language, translate_text
+
+DEFAULT_ACCENT = '#5b78a8'
 SIDEBAR_WIDTH = 233
 SIDEBAR_HEIGHT = 620
 SIDEBAR_TOP = 12
@@ -18,6 +28,8 @@ class Screen18(tk.Frame):
     def __init__(self, parent, controller=None):
         super().__init__(parent, bg='white')
         self.controller = controller
+        self.accent_color = get_accent_color(self, DEFAULT_ACCENT)
+        self._current_lang = get_language(self)
 
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.root_dir = os.path.abspath(os.path.join(current_dir, '..', '..'))
@@ -36,21 +48,29 @@ class Screen18(tk.Frame):
 
     # ------------------------------------------------------------------
     def _build_header(self):
-        header = tk.Frame(self, bg=HEADER_COLOR, height=56)
-        header.pack(fill='x')
+        if hasattr(self, 'header_frame') and self.header_frame.winfo_exists():
+            self.header_frame.destroy()
+
+        header = tk.Frame(self, bg=self.accent_color, height=56)
+        before = getattr(self, 'main_canvas', None)
+        if before and before.winfo_manager():
+            header.pack(fill='x', before=before)
+        else:
+            header.pack(fill='x')
         header.pack_propagate(False)
+        self.header_frame = header
 
-        left = tk.Frame(header, bg=HEADER_COLOR)
+        left = tk.Frame(header, bg=self.accent_color)
         left.pack(side='left', padx=10)
-        burger = tk.Canvas(left, width=32, height=32, bg=HEADER_COLOR, highlightthickness=0, cursor='hand2')
-        burger.pack(side='left', padx=(6, 6))
-        for y in (8, 16, 24):
-            burger.create_line(6, y, 26, y, fill='black', width=3)
-        burger.bind('<Button-1>', lambda e: self._toggle_sidebar())
+        self.menu_icon_ref = get_menu_icon(bg_color=self.accent_color)
+        self.menu_button = tk.Label(left, image=self.menu_icon_ref, bg=self.accent_color,
+                                    cursor='hand2', borderwidth=0, highlightthickness=0)
+        self.menu_button.pack(side='left', padx=(6, 6))
+        self.menu_button.bind('<Button-1>', lambda e: self._toggle_sidebar())
 
-        title = tk.Label(header, text='Compras', bg=HEADER_COLOR,
-                         fg='white', font=('Arial', 16, 'bold'))
-        title.place(relx=0.5, rely=0.5, anchor='center')
+        self.title_label = tk.Label(header, text=self._title_text(), bg=self.accent_color,
+                                    fg='white', font=('Arial', 16, 'bold'))
+        self.title_label.place(relx=0.5, rely=0.5, anchor='center')
 
     def _build_main_canvas(self):
         self.main_canvas = tk.Canvas(self, bg='white', highlightthickness=0)
@@ -66,57 +86,60 @@ class Screen18(tk.Frame):
         self.main_canvas.bind('<Configure>', lambda e: self.main_canvas.itemconfigure(self.canvas_window, width=e.width))
 
     def _build_sidebar(self):
-        self.sidebar = tk.Frame(self, width=SIDEBAR_WIDTH, bg=HEADER_COLOR, height=SIDEBAR_HEIGHT)
-        self.sidebar.place(x=-SIDEBAR_WIDTH, y=SIDEBAR_TOP, height=SIDEBAR_HEIGHT)
+        if hasattr(self, 'sidebar') and self.sidebar and self.sidebar.winfo_exists():
+            try:
+                self.sidebar.destroy()
+            except tk.TclError:
+                pass
+        self.sidebar = apply_sidebar_theme(
+            self,
+            header_color=self.accent_color,
+            width=SIDEBAR_WIDTH,
+            height=SIDEBAR_HEIGHT,
+            top=SIDEBAR_TOP,
+            item_command=self._handle_sidebar_item,
+            settings_command=self._handle_settings_click,
+        )
         self.sidebar_open = False
 
-        padx = 14
-        pady = 8
-        fg = 'white'
+    def _toggle_sidebar(self, event=None):
+        handler = getattr(self, '_sidebar_toggle_handler', None)
+        if handler:
+            handler(event)
 
-        tk.Label(self.sidebar, text='Buscar', bg=HEADER_COLOR, fg=fg,
-                 font=('Arial', 16, 'bold')).pack(anchor='w', padx=padx, pady=(12, 6))
+    def _handle_sidebar_item(self, label):
+        route = resolve_sidebar_route(label)
+        self._navigate(route)
 
-        search_row = tk.Frame(self.sidebar, bg=HEADER_COLOR)
-        search_row.pack(fill='x', padx=padx)
-        tk.Entry(search_row, bg=HEADER_COLOR, fg=fg, insertbackground=fg, relief='flat').pack(side='left', fill='x', expand=True)
-        tk.Frame(self.sidebar, bg=fg, height=2).pack(fill='x', padx=padx, pady=(2, 6))
+    def _handle_settings_click(self):
+        self._navigate(SETTINGS_ROUTE)
 
-        items = ['Mis lugares', 'Mis reservas', 'Cupones', 'Realidad Aumentada', 'Resenas', 'Compartidos']
-        self.item_font_norm = tkfont.Font(family='Arial', size=16, weight='bold')
-        self.item_font_hover = tkfont.Font(family='Arial', size=16, weight='bold', underline=1)
-        for text in items:
-            lbl = tk.Label(self.sidebar, text=text, bg=HEADER_COLOR, fg=fg, font=self.item_font_norm,
-                           cursor='hand2', justify='left')
-            lbl.pack(anchor='w', padx=padx, pady=pady)
-            lbl.bind('<Enter>', lambda e, w=lbl: w.config(font=self.item_font_hover))
-            lbl.bind('<Leave>', lambda e, w=lbl: w.config(font=self.item_font_norm))
-
-        tk.Frame(self.sidebar, bg=HEADER_COLOR).pack(expand=True, fill='both')
-        ajustes = tk.Label(self.sidebar, text='Ajustes', bg=HEADER_COLOR, fg=fg,
-                           font=self.item_font_norm, cursor='hand2')
-        ajustes.pack(anchor='w', padx=padx, pady=(0, 10))
-        ajustes.bind('<Enter>', lambda e: ajustes.config(font=self.item_font_hover))
-        ajustes.bind('<Leave>', lambda e: ajustes.config(font=self.item_font_norm))
-
-    def _toggle_sidebar(self):
-        target = 0 if not self.sidebar_open else -SIDEBAR_WIDTH
-        self.sidebar_open = not self.sidebar_open
-        self._animate_sidebar(target)
-
-    def _animate_sidebar(self, target_x, step=20):
-        try:
-            current = self.sidebar.winfo_x()
-        except tk.TclError:
+    def _navigate(self, route):
+        if not route or not self.controller:
             return
-        if current == target_x:
-            return
-        direction = 1 if target_x > current else -1
-        nxt = current + direction * step
-        if (direction == 1 and nxt > target_x) or (direction == -1 and nxt < target_x):
-            nxt = target_x
-        self.sidebar.place(x=nxt, y=SIDEBAR_TOP, height=SIDEBAR_HEIGHT)
-        self.after(10, lambda: self._animate_sidebar(target_x, step))
+        closer = getattr(self, '_sidebar_close_handler', None)
+        if callable(closer):
+            closer()
+        self.controller.show_screen(route)
+
+    def _title_text(self):
+        return translate_text(self, 'title_cart', 'Compras')
+
+    def on_preferences_changed(self, prefs):
+        new_color = prefs.get('accent', self.accent_color)
+        new_lang = prefs.get('language', self._current_lang)
+        color_changed = new_color != self.accent_color
+        lang_changed = new_lang != self._current_lang
+
+        if color_changed:
+            self.accent_color = new_color
+            self._build_header()
+            self._build_sidebar()
+
+        if lang_changed or color_changed:
+            self._current_lang = new_lang
+            if hasattr(self, 'title_label'):
+                self.title_label.configure(text=self._title_text())
 
     # ------------------------------------------------------------------
     def _normalize(self, text: str):

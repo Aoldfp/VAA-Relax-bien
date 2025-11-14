@@ -1,11 +1,32 @@
 import tkinter as tk
-from tkinter import ttk, messagebox
-from tkinter import font as tkfont
+from tkinter import ttk, messagebox, filedialog
 from PIL import Image, ImageTk
 import os
 import unicodedata
+import datetime as dt
+import io
+import math
+import webbrowser
+import shutil
 
-HEADER_COLOR = '#5b78a8'
+try:
+    import requests  # type: ignore
+except ImportError:  # graceful fallback
+    requests = None
+    from urllib import request as urllib_request  # type: ignore
+
+try:
+    from .sidebar_theme import apply_sidebar_theme
+    from .nav_routes import resolve_sidebar_route, SETTINGS_ROUTE
+    from .menu_icon import get_menu_icon
+    from .theme_utils import get_accent_color, get_language, translate_text
+except ImportError:
+    from sidebar_theme import apply_sidebar_theme
+    from nav_routes import resolve_sidebar_route, SETTINGS_ROUTE
+    from menu_icon import get_menu_icon
+    from theme_utils import get_accent_color, get_language, translate_text
+
+DEFAULT_ACCENT = '#5b78a8'
 SIDEBAR_WIDTH = 233
 SIDEBAR_HEIGHT = 620
 SIDEBAR_TOP = 12
@@ -18,6 +39,8 @@ class Screen14(tk.Frame):
     def __init__(self, parent, controller=None):
         super().__init__(parent, bg='white')
         self.controller = controller
+        self.accent_color = get_accent_color(self, DEFAULT_ACCENT)
+        self._current_lang = get_language(self)
 
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.root_dir = os.path.abspath(os.path.join(current_dir, '..', '..'))
@@ -29,25 +52,35 @@ class Screen14(tk.Frame):
         self._build_header()
         self._build_main_canvas()
         self._build_sidebar()
-        self._populate_places()
+        self._load_places()
+        self._build_filters()
+        self._render_places()
 
     # ------------------------------------------------------------------
     def _build_header(self):
-        header = tk.Frame(self, bg=HEADER_COLOR, height=56)
-        header.pack(fill='x')
+        if hasattr(self, 'header_frame') and self.header_frame.winfo_exists():
+            self.header_frame.destroy()
+
+        header = tk.Frame(self, bg=self.accent_color, height=56)
+        before = getattr(self, 'main_canvas', None)
+        if before and before.winfo_manager():
+            header.pack(fill='x', before=before)
+        else:
+            header.pack(fill='x')
         header.pack_propagate(False)
+        self.header_frame = header
 
-        left = tk.Frame(header, bg=HEADER_COLOR)
+        left = tk.Frame(header, bg=self.accent_color)
         left.pack(side='left', padx=10)
-        burger = tk.Canvas(left, width=32, height=32, bg=HEADER_COLOR, highlightthickness=0, cursor='hand2')
-        burger.pack(side='left', padx=(6, 6))
-        for y in (8, 16, 24):
-            burger.create_line(6, y, 26, y, fill='black', width=3)
-        burger.bind('<Button-1>', lambda e: self._toggle_sidebar())
+        self.menu_icon_ref = get_menu_icon(bg_color=self.accent_color)
+        self.menu_button = tk.Label(left, image=self.menu_icon_ref, bg=self.accent_color,
+                                    cursor='hand2', borderwidth=0, highlightthickness=0)
+        self.menu_button.pack(side='left', padx=(6, 6))
+        self.menu_button.bind('<Button-1>', lambda e: self._toggle_sidebar())
 
-        title = tk.Label(header, text='Mis lugares', bg=HEADER_COLOR,
-                         fg='white', font=('Arial', 16, 'bold'))
-        title.place(relx=0.5, rely=0.5, anchor='center')
+        self.title_label = tk.Label(header, text=self._title_text(), bg=self.accent_color,
+                                    fg='white', font=('Arial', 16, 'bold'))
+        self.title_label.place(relx=0.5, rely=0.5, anchor='center')
 
     def _build_main_canvas(self):
         self.main_canvas = tk.Canvas(self, bg='white', highlightthickness=0)
@@ -63,57 +96,60 @@ class Screen14(tk.Frame):
         self.main_canvas.bind('<Configure>', lambda e: self.main_canvas.itemconfigure(self.canvas_window, width=e.width))
 
     def _build_sidebar(self):
-        self.sidebar = tk.Frame(self, width=SIDEBAR_WIDTH, bg=HEADER_COLOR, height=SIDEBAR_HEIGHT)
-        self.sidebar.place(x=-SIDEBAR_WIDTH, y=SIDEBAR_TOP, height=SIDEBAR_HEIGHT)
+        if hasattr(self, 'sidebar') and self.sidebar and self.sidebar.winfo_exists():
+            try:
+                self.sidebar.destroy()
+            except tk.TclError:
+                pass
+        self.sidebar = apply_sidebar_theme(
+            self,
+            header_color=self.accent_color,
+            width=SIDEBAR_WIDTH,
+            height=SIDEBAR_HEIGHT,
+            top=SIDEBAR_TOP,
+            item_command=self._handle_sidebar_item,
+            settings_command=self._handle_settings_click,
+        )
         self.sidebar_open = False
 
-        padx = 14
-        pady = 8
-        fg = 'white'
+    def _toggle_sidebar(self, event=None):
+        handler = getattr(self, '_sidebar_toggle_handler', None)
+        if handler:
+            handler(event)
 
-        tk.Label(self.sidebar, text='Buscar', bg=HEADER_COLOR, fg=fg,
-                 font=('Arial', 16, 'bold')).pack(anchor='w', padx=padx, pady=(12, 6))
+    def _handle_sidebar_item(self, label):
+        route = resolve_sidebar_route(label)
+        self._navigate(route)
 
-        search_row = tk.Frame(self.sidebar, bg=HEADER_COLOR)
-        search_row.pack(fill='x', padx=padx)
-        tk.Entry(search_row, bg=HEADER_COLOR, fg=fg, insertbackground=fg, relief='flat').pack(side='left', fill='x', expand=True)
-        tk.Frame(self.sidebar, bg=fg, height=2).pack(fill='x', padx=padx, pady=(2, 6))
+    def _handle_settings_click(self):
+        self._navigate(SETTINGS_ROUTE)
 
-        items = ['Mis lugares', 'Mis reservas', 'Cupones', 'Realidad Aumentada', 'Resenas', 'Compartidos']
-        self.item_font_norm = tkfont.Font(family='Arial', size=16, weight='bold')
-        self.item_font_hover = tkfont.Font(family='Arial', size=16, weight='bold', underline=1)
-        for text in items:
-            lbl = tk.Label(self.sidebar, text=text, bg=HEADER_COLOR, fg=fg, font=self.item_font_norm,
-                           cursor='hand2', justify='left')
-            lbl.pack(anchor='w', padx=padx, pady=pady)
-            lbl.bind('<Enter>', lambda e, w=lbl: w.config(font=self.item_font_hover))
-            lbl.bind('<Leave>', lambda e, w=lbl: w.config(font=self.item_font_norm))
-
-        tk.Frame(self.sidebar, bg=HEADER_COLOR).pack(expand=True, fill='both')
-        ajustes = tk.Label(self.sidebar, text='Ajustes', bg=HEADER_COLOR, fg=fg,
-                           font=self.item_font_norm, cursor='hand2')
-        ajustes.pack(anchor='w', padx=padx, pady=(0, 10))
-        ajustes.bind('<Enter>', lambda e: ajustes.config(font=self.item_font_hover))
-        ajustes.bind('<Leave>', lambda e: ajustes.config(font=self.item_font_norm))
-
-    def _toggle_sidebar(self):
-        target = 0 if not self.sidebar_open else -SIDEBAR_WIDTH
-        self.sidebar_open = not self.sidebar_open
-        self._animate_sidebar(target)
-
-    def _animate_sidebar(self, target_x, step=20):
-        try:
-            current = self.sidebar.winfo_x()
-        except tk.TclError:
+    def _navigate(self, route):
+        if not route or not self.controller:
             return
-        if current == target_x:
-            return
-        direction = 1 if target_x > current else -1
-        nxt = current + direction * step
-        if (direction == 1 and nxt > target_x) or (direction == -1 and nxt < target_x):
-            nxt = target_x
-        self.sidebar.place(x=nxt, y=SIDEBAR_TOP, height=SIDEBAR_HEIGHT)
-        self.after(10, lambda: self._animate_sidebar(target_x, step))
+        closer = getattr(self, '_sidebar_close_handler', None)
+        if callable(closer):
+            closer()
+        self.controller.show_screen(route)
+
+    def _title_text(self):
+        return translate_text(self, 'title_places', 'Mis lugares')
+
+    def on_preferences_changed(self, prefs):
+        new_color = prefs.get('accent', self.accent_color)
+        new_lang = prefs.get('language', self._current_lang)
+        color_changed = new_color != self.accent_color
+        lang_changed = new_lang != self._current_lang
+
+        if color_changed:
+            self.accent_color = new_color
+            self._build_header()
+            self._build_sidebar()
+
+        if lang_changed or color_changed:
+            self._current_lang = new_lang
+            if hasattr(self, 'title_label'):
+                self.title_label.configure(text=self._title_text())
 
     def _scan_asset(self, name_root: str):
         normalized = self._normalize(name_root)
@@ -142,43 +178,96 @@ class Screen14(tk.Frame):
         tk.Label(header_box, text='Organiza y retoma los lugares que guardaste para tu proxima aventura.',
                  bg='white', fg='#555', font=('Arial', 8)).pack(anchor='w', pady=(4, 0))
 
+        self.cards_container = tk.Frame(self.content_frame, bg='white')
+        self.cards_container.pack(fill='both', expand=True)
+
+    def _build_filters(self):
         filter_box = tk.Frame(self.content_frame, bg='white')
         filter_box.pack(fill='x', pady=(0, 16))
         tk.Label(filter_box, text='Ordenar por:', bg='white', fg='#666').pack(side='left', padx=(0, 8))
-        ttk.Combobox(filter_box, values=['Fecha agregada', 'Calificacion', 'Precio', 'Popularidad'],
-                     state='readonly', width=18).pack(side='left')
-        ttk.Button(filter_box, text='Agregar nuevo', command=lambda: messagebox.showinfo('Agregar', 'Funcion en desarrollo.')).pack(side='right')
+        self.order_var = tk.StringVar(value='Fecha agregada')
+        order_combo = ttk.Combobox(
+            filter_box,
+            values=['Fecha agregada', 'Calificacion', 'Precio', 'Popularidad'],
+            state='readonly',
+            width=18,
+            textvariable=self.order_var,
+        )
+        order_combo.pack(side='left')
+        order_combo.bind('<<ComboboxSelected>>', lambda *_: self._render_places())
+        ttk.Button(filter_box, text='Agregar nuevo', command=self._open_add_place_dialog).pack(side='right')
 
-        places = [
+        self.cards_container = tk.Frame(self.content_frame, bg='white')
+        self.cards_container.pack(fill='both', expand=True)
+
+    def _load_places(self):
+        self.places = [
             {
-                'name': 'Resort Bahia Serena',
-                'location': 'Cancun, Mexico',
+                'id': 1,
+                'name': 'Resort Bahía Serena',
+                'location': 'Cancún, México',
                 'rating': 4.8,
+                'price': 5200,
+                'currency': 'MXN',
                 'tags': ['Todo incluido', 'Spa', 'Playa privada'],
-                'image': self._scan_asset('imagen1')
+                'image': self._scan_asset('imagen1'),
+                'notes': 'Plan ideal para aniversario.',
+                'added': dt.datetime(2025, 10, 1),
+                'popularity': 98,
+                'coords': (21.141, -86.846),
             },
             {
+                'id': 2,
                 'name': 'Aventura Paseo en Bici',
-                'location': 'Valle de Bravo, Mexico',
+                'location': 'Valle de Bravo, México',
                 'rating': 4.6,
-                'tags': ['Outdoor', 'Familiar', 'Guia local'],
-                'image': self._scan_asset('imagen2')
+                'price': 950,
+                'currency': 'MXN',
+                'tags': ['Outdoor', 'Familiar', 'Guía local'],
+                'image': self._scan_asset('imagen2'),
+                'notes': 'Actividad compartida con amigos.',
+                'added': dt.datetime(2025, 9, 14),
+                'popularity': 87,
+                'coords': (19.195, -100.131),
             },
             {
-                'name': 'Hotel Paraiso Boutique',
-                'location': 'Tulum, Mexico',
+                'id': 3,
+                'name': 'Hotel Paraíso Boutique',
+                'location': 'Tulum, México',
                 'rating': 4.9,
+                'price': 6200,
+                'currency': 'MXN',
                 'tags': ['Solo adultos', 'Alta cocina', 'Vista al mar'],
-                'image': self._scan_asset('imagen3')
+                'image': self._scan_asset('imagen3'),
+                'notes': 'Perfecto para escapada gourmet.',
+                'added': dt.datetime(2025, 8, 20),
+                'popularity': 92,
+                'coords': (20.211, -87.465),
             },
         ]
 
+    def _render_places(self):
+        for child in self.cards_container.winfo_children():
+            child.destroy()
+
+        ordered = sorted(self.places, key=self._sort_key_for_current_order, reverse=True)
+
         self.preview_refs = []
-        for place in places:
+        if not ordered:
+            tk.Label(
+                self.cards_container,
+                text='Aún no tienes favoritos. ¡Agrega tu primer lugar!',
+                bg='white',
+                fg='#777',
+                font=('Arial', 12, 'italic')
+            ).pack(pady=40)
+            return
+
+        for place in ordered:
             self._create_place_card(place)
 
     def _create_place_card(self, place):
-        card = tk.Frame(self.content_frame, bg=CARD_BG, bd=1, relief='solid')
+        card = tk.Frame(self.cards_container, bg=CARD_BG, bd=1, relief='solid')
         card.pack(fill='x', pady=10)
 
         top = tk.Frame(card, bg=CARD_BG)
@@ -220,17 +309,231 @@ class Screen14(tk.Frame):
         actions.pack(fill='x')
         ttk.Button(actions, text='Ver detalles', command=lambda p=place: self._show_details(p)).pack(side='left', padx=12, pady=10)
         ttk.Button(actions, text='Ver en mapa', command=lambda p=place: self._show_map(p)).pack(side='left')
-        ttk.Button(actions, text='Eliminar favorito', command=lambda p=place, c=card: self._remove_place(p, c)).pack(side='right', padx=12)
+        ttk.Button(actions, text='Reservar', command=lambda p=place: self._navigate('reservations')).pack(side='left', padx=6)
+        ttk.Button(actions, text='Eliminar favorito', command=lambda p=place: self._remove_place(p)).pack(side='right', padx=12)
 
     def _show_details(self, place):
-        messagebox.showinfo('Detalles', f"{place['name']}\nUbicacion: {place['location']}\nRating: {place['rating']}")
+        win = tk.Toplevel(self)
+        win.title(place['name'])
+        win.configure(bg='white')
+        win.geometry('360x320')
+        win.transient(self.winfo_toplevel())
+
+        tk.Label(win, text=place['name'], font=('Arial', 16, 'bold'), bg='white', fg='#23314d').pack(pady=(12, 4))
+        tk.Label(win, text=place['location'], font=('Arial', 11), bg='white', fg='#555').pack()
+        tk.Label(win, text=f"Rating: {place['rating']}", font=('Arial', 11, 'bold'), bg='white', fg='#f4a200').pack(pady=4)
+        tk.Label(win, text=f"Desde {place['currency']} {place['price']:,}", font=('Arial', 12), bg='white', fg='#1c315e').pack()
+        tk.Label(win, text=place.get('notes', ''), bg='white', fg='#666', wraplength=320, justify='left').pack(padx=12, pady=8)
+
+        btns = tk.Frame(win, bg='white')
+        btns.pack(pady=12)
+        ttk.Button(btns, text='Ver en AR', command=lambda: self._navigate('ar')).pack(side='left', padx=6)
+        ttk.Button(btns, text='Ir al inicio', command=lambda: self._navigate('home')).pack(side='left', padx=6)
+        ttk.Button(btns, text='Cerrar', command=win.destroy).pack(side='left', padx=6)
+
+    def _remove_place(self, place):
+        self.places = [p for p in self.places if p['id'] != place['id']]
+        self._render_places()
+
+    def _open_add_place_dialog(self):
+        dialog = tk.Toplevel(self)
+        dialog.title('Agregar lugar')
+        dialog.grab_set()
+        dialog.configure(bg='white')
+        dialog.geometry('380x460')
+
+        def labeled_entry(parent, label, show=None):
+            frame = tk.Frame(parent, bg='white')
+            frame.pack(fill='x', padx=16, pady=6)
+            tk.Label(frame, text=label, bg='white', fg='#333', font=('Arial', 10, 'bold')).pack(anchor='w')
+            entry = tk.Entry(frame, bg='#f6f6f9', relief='flat', show=show)
+            entry.pack(fill='x', pady=2)
+            return entry
+
+        name_entry = labeled_entry(dialog, 'Nombre')
+        loc_entry = labeled_entry(dialog, 'Ubicación')
+        rating_entry = labeled_entry(dialog, 'Rating (1-5)')
+        price_entry = labeled_entry(dialog, 'Precio aprox. (MXN)')
+        tags_entry = labeled_entry(dialog, 'Etiquetas (separadas por coma)')
+
+        image_frame = tk.Frame(dialog, bg='white')
+        image_frame.pack(fill='x', padx=16, pady=6)
+        tk.Label(image_frame, text='Imagen (opcional)', bg='white', fg='#333', font=('Arial', 10, 'bold')).pack(anchor='w')
+        image_var = tk.StringVar()
+        image_entry = tk.Entry(image_frame, textvariable=image_var, bg='#f6f6f9', relief='flat')
+        image_entry.pack(side='left', fill='x', expand=True, pady=2)
+        ttk.Button(image_frame, text='Examinar', command=lambda: self._select_image(image_var)).pack(side='left', padx=6)
+
+        notes = tk.Text(dialog, height=4, bg='#f6f6f9', relief='flat')
+        notes.pack(fill='x', padx=16, pady=6)
+        notes.insert('1.0', 'Comparte notas personales del lugar...')
+
+        btns = tk.Frame(dialog, bg='white')
+        btns.pack(pady=10)
+        ttk.Button(btns, text='Cancelar', command=dialog.destroy).pack(side='right', padx=6)
+        ttk.Button(
+            btns,
+            text='Guardar',
+            command=lambda: self._create_custom_place(
+                dialog,
+                name_entry.get(),
+                loc_entry.get(),
+                rating_entry.get(),
+                price_entry.get(),
+                tags_entry.get(),
+                image_var.get(),
+                notes.get('1.0', 'end').strip(),
+            ),
+        ).pack(side='right', padx=6)
+
+    def _create_custom_place(self, dialog, name, location, rating, price, tags, image_path, notes):
+        if not name or not location:
+            messagebox.showerror('Datos faltantes', 'Nombre y ubicación son obligatorios.')
+            return
+        try:
+            rating_value = max(1.0, min(5.0, float(rating or 4.5)))
+        except ValueError:
+            messagebox.showerror('Dato inválido', 'El rating debe ser un número.')
+            return
+        try:
+            price_value = max(0, float(price or 0))
+        except ValueError:
+            messagebox.showerror('Dato inválido', 'El precio debe ser numérico.')
+            return
+
+        new_place = {
+            'id': max((p['id'] for p in self.places), default=0) + 1,
+            'name': name,
+            'location': location,
+            'rating': rating_value,
+            'price': price_value,
+            'currency': 'MXN',
+            'tags': [t.strip() for t in tags.split(',') if t.strip()],
+            'image': image_path if image_path and os.path.exists(image_path) else None,
+            'notes': notes,
+            'added': dt.datetime.now(),
+            'popularity': 50,
+            'coords': None,
+        }
+        self.places.insert(0, new_place)
+        dialog.destroy()
+        self._render_places()
+
+    def _select_image(self, var):
+        path = filedialog.askopenfilename(
+            title='Selecciona imagen',
+            filetypes=[('Imágenes', '*.png;*.jpg;*.jpeg')]
+        )
+        if path:
+            var.set(path)
+
+    def _sort_key_for_current_order(self, place):
+        option = self.order_var.get()
+        if option == 'Calificacion':
+            return place.get('rating', 0)
+        if option == 'Precio':
+            return -place.get('price', 0)
+        if option == 'Popularidad':
+            return place.get('popularity', 0)
+        return place.get('added', dt.datetime.now())
 
     def _show_map(self, place):
-        messagebox.showinfo('Mapa', f"Abrir mapa para {place['location']} (funcion en desarrollo).")
+        # Mostrar siempre la vista solicitada
+        lat, lon = self._get_user_location(place)
+        url = "https://www.google.com/maps/@20.0317853,-98.8217793,10.54z?entry=ttu"
+        chrome_path = self._find_chrome()
+        try:
+            if chrome_path:
+                webbrowser.get(f'"{chrome_path}" %s').open(url)
+                message = 'Se abrió Google Maps en Google Chrome.'
+            else:
+                webbrowser.open(url)
+                message = 'Se abrió Google Maps con tu navegador predeterminado.'
+            messagebox.showinfo('Mapa', message)
+        except Exception:
+            messagebox.showerror('Mapa', 'No se pudo abrir Google Chrome. Copia este enlace:\n' + url)
 
-    def _remove_place(self, place, card_widget):
-        if messagebox.askyesno('Eliminar favorito', f"Quitar '{place['name']}' de tus favoritos?"):
-            card_widget.destroy()
+    def _find_chrome(self):
+        candidates = [
+            shutil.which('chrome'),
+            shutil.which('google-chrome'),
+            r'C:\Program Files\Google\Chrome\Application\chrome.exe',
+            r'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+        ]
+        for path in candidates:
+            if path and os.path.exists(path):
+                return path
+        return None
+
+    def _get_user_location(self, place):
+        try:
+            data = self._http_get_json('https://ipinfo.io/json', timeout=4)
+            if data:
+                loc = data.get('loc')
+                if loc:
+                    lat_str, lon_str = loc.split(',')
+                    return float(lat_str), float(lon_str)
+        except Exception:
+            pass
+        coords = place.get('coords')
+        if coords:
+            return coords
+        return 19.4326, -99.1332  # Ciudad de México como fallback
+
+    def _fetch_static_map(self, lat, lon, zoom=13, size=(380, 320)):
+        try:
+            url = (
+                "https://staticmap.openstreetmap.de/staticmap.php"
+                f"?center={lat},{lon}&zoom={zoom}&size={size[0]}x{size[1]}"
+                f"&markers={lat},{lon},red-pushpin"
+            )
+            data = self._http_get_bytes(url, timeout=8)
+            if data:
+                return Image.open(io.BytesIO(data)).convert('RGB')
+        except Exception:
+            pass
+        tile = self._fetch_osm_tile(lat, lon, zoom)
+        if tile:
+            return tile.resize(size, Image.Resampling.LANCZOS)
+        return None
+
+    def _fetch_osm_tile(self, lat, lon, zoom):
+        try:
+            lat_rad = math.radians(lat)
+            n = 2 ** zoom
+            xtile = int((lon + 180.0) / 360.0 * n)
+            ytile = int((1.0 - math.log(math.tan(lat_rad) + 1 / math.cos(lat_rad)) / math.pi) / 2.0 * n)
+            url = f"https://tile.openstreetmap.org/{zoom}/{xtile}/{ytile}.png"
+            data = self._http_get_bytes(url, timeout=8)
+            if not data:
+                return None
+            return Image.open(io.BytesIO(data)).convert('RGB')
+        except Exception:
+            return None
+
+
+    def _http_get_json(self, url, timeout=5):
+        if requests:
+            resp = requests.get(url, timeout=timeout)
+            if resp.ok:
+                return resp.json()
+            return None
+        with urllib_request.urlopen(url, timeout=timeout) as resp:  # nosec B310
+            if resp.status == 200:
+                import json
+                return json.loads(resp.read().decode('utf-8'))
+        return None
+
+    def _http_get_bytes(self, url, timeout=5):
+        if requests:
+            resp = requests.get(url, timeout=timeout)
+            if resp.ok:
+                return resp.content
+            return None
+        with urllib_request.urlopen(url, timeout=timeout) as resp:  # nosec B310
+            if resp.status == 200:
+                return resp.read()
+        return None
 
 
 if __name__ == '__main__':

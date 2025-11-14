@@ -4,6 +4,15 @@ from tkinter import font as tkfont
 from PIL import Image, ImageTk, ImageDraw
 import os
 
+try:
+    from .nav_routes import resolve_sidebar_route, resolve_icon_route, SETTINGS_ROUTE
+    from .menu_icon import get_menu_icon
+    from .theme_utils import get_accent_color
+except ImportError:
+    from nav_routes import resolve_sidebar_route, resolve_icon_route, SETTINGS_ROUTE
+    from menu_icon import get_menu_icon
+    from theme_utils import get_accent_color
+
 
 class Screen10(tk.Frame):
     def __init__(self, parent, controller):
@@ -19,21 +28,19 @@ class Screen10(tk.Frame):
         icons_dir = os.path.join(root_dir, 'Archivos pantalla 10')
 
         # Header con logo e iconos (fondo estilo Figma)
-        HEADER_COLOR = '#5b78a8'
-        header_frame = tk.Frame(self, bg=HEADER_COLOR, height=64)
+        self.header_color = get_accent_color(self, '#5b78a8')
+        header_frame = tk.Frame(self, bg=self.header_color, height=64)
         header_frame.pack(fill='x', padx=0, pady=0)
         header_frame.pack_propagate(False)
 
         # Área izquierda: icono de menú y logo
-        left_frame = tk.Frame(header_frame, bg=HEADER_COLOR)
+        left_frame = tk.Frame(header_frame, bg=self.header_color)
         left_frame.pack(side='left', padx=10)
 
-        # Dibujar un icono tipo 'hamburger' (tres líneas)
-        menu_canvas = tk.Canvas(left_frame, width=36, height=36, bg=HEADER_COLOR, highlightthickness=0, cursor='hand2')
-        menu_canvas.pack(side='left')
-        menu_canvas.create_line(8, 10, 28, 10, fill='black', width=3)
-        menu_canvas.create_line(8, 18, 28, 18, fill='black', width=3)
-        menu_canvas.create_line(8, 26, 28, 26, fill='black', width=3)
+        self.menu_icon_ref = get_menu_icon(bg_color=self.header_color)
+        menu_button = tk.Label(left_frame, image=self.menu_icon_ref, bg=self.header_color,
+                               cursor='hand2', borderwidth=0, highlightthickness=0)
+        menu_button.pack(side='left')
 
         # Utilidad para elegir la primera ruta existente
         def first_existing(*paths):
@@ -69,12 +76,12 @@ class Screen10(tk.Frame):
         if os.path.exists(logo_path_left):
             self.logo_left_ref = make_round_logo(logo_path_left, size=48, border=2, border_color=(0, 0, 0, 255))
         if self.logo_left_ref:
-            tk.Label(left_frame, image=self.logo_left_ref, bg=HEADER_COLOR, borderwidth=0, highlightthickness=0).pack(side='left', padx=8)
+            tk.Label(left_frame, image=self.logo_left_ref, bg=self.header_color, borderwidth=0, highlightthickness=0).pack(side='left', padx=8)
         else:
-            tk.Label(left_frame, text='LOGO', bg=HEADER_COLOR, fg='white', font=('Arial', 12, 'bold')).pack(side='left', padx=8)
+            tk.Label(left_frame, text='LOGO', bg=self.header_color, fg='white', font=('Arial', 12, 'bold')).pack(side='left', padx=8)
 
         # Iconos de la derecha
-        icons_frame = tk.Frame(header_frame, bg=HEADER_COLOR)
+        icons_frame = tk.Frame(header_frame, bg=self.header_color)
         icons_frame.pack(side='right', padx=12)
 
         # Logo centrado (circular) sobre el header
@@ -133,11 +140,11 @@ class Screen10(tk.Frame):
             photo = load_icon_png(icon_path, size=icon_size)
             if photo:
                 self.icon_refs.append(photo)
-                icon_label = tk.Label(icons_frame, image=photo, bg=HEADER_COLOR)
+                icon_label = tk.Label(icons_frame, image=photo, bg=self.header_color)
                 icon_label.pack(side='left', padx=8)
                 icon_label.bind('<Button-1>', lambda e, p=icon_path: self.on_icon_click(p))
             else:
-                tk.Label(icons_frame, text='?', bg=HEADER_COLOR, fg='white').pack(side='left', padx=8)
+                tk.Label(icons_frame, text='?', bg=self.header_color, fg='white').pack(side='left', padx=8)
 
         # Contenedor principal con desplazamiento vertical
         self.main_canvas = tk.Canvas(self, bg='white', highlightthickness=0)
@@ -243,7 +250,7 @@ class Screen10(tk.Frame):
             canvas.configure(xscrollcommand=scrollbar.set)
 
         # ---------- Sidebar lateral (drawer) ----------
-        SIDEBAR_BG = HEADER_COLOR
+        SIDEBAR_BG = self.header_color
         SIDEBAR_WIDTH = 233  # ancho según referencia
         SIDEBAR_HEIGHT_PX = 640  # alto reducido
         SIDEBAR_TOP = 12  # separación superior
@@ -301,6 +308,7 @@ class Screen10(tk.Frame):
 
             # Items
             items = [
+                'Inicio',
                 'Mis lugares',
                 'Mis reservas',
                 'Cupones',
@@ -313,6 +321,7 @@ class Screen10(tk.Frame):
                 lbl.pack(anchor='w', padx=padx, pady=pady)
                 lbl.bind('<Enter>', lambda e, w=lbl: w.config(font=self.item_font_under))
                 lbl.bind('<Leave>', lambda e, w=lbl: w.config(font=self.item_font_norm))
+                lbl.bind('<Button-1>', lambda _e, label=text: self._handle_sidebar_item(label))
 
             # Botón Ajustes colocado visible bajo la lista (en la zona media)
             hover_bg = '#6d86b6'
@@ -337,7 +346,7 @@ class Screen10(tk.Frame):
             for w in (settings_row, settings_lbl, gear):
                 w.bind('<Enter>', s_enter)
                 w.bind('<Leave>', s_leave)
-                w.bind('<Button-1>', lambda e: self.on_settings_click())
+                w.bind('<Button-1>', lambda e: self._handle_settings_click())
 
             # Espaciador inferior para que quede aire hacia abajo
             spacer = tk.Frame(container, bg=SIDEBAR_BG)
@@ -421,22 +430,50 @@ class Screen10(tk.Frame):
         # Establecer tamaño inicial de la barra
         reposition_sidebar()
         # click en el ícono de hamburguesa
-        menu_canvas.bind('<Button-1>', toggle_sidebar)
+        menu_button.bind('<Button-1>', toggle_sidebar)
+        self._close_sidebar = close_sidebar
+        self._open_sidebar = open_sidebar
+        self._sidebar_toggle_handler = toggle_sidebar
 
     def on_image_click(self, image_path):
         print(f"Imagen seleccionada: {image_path}")
 
     def on_settings_click(self):
-        print('Accion: Abrir ajustes')
+        self._handle_settings_click()
 
     def on_icon_click(self, icon_path):
-        print(f"Icono clickeado: {icon_path}")
-        if 'Usuario' in icon_path or 'perfil' in icon_path.lower():
-            print('Acción: Abrir perfil')
-        elif 'Carrito' in icon_path or 'carrito' in icon_path.lower():
-            print('Acción: Mostrar carrito')
-        elif 'Ayuda' in icon_path or 'ayuda' in icon_path.lower():
-            print('Acción: Mostrar ayuda')
+        route = resolve_icon_route(icon_path)
+        if route:
+            self._navigate(route)
+        else:
+            print(f"Icono clickeado: {icon_path}")
+
+    def _handle_sidebar_item(self, label):
+        route = resolve_sidebar_route(label)
+        self._navigate(route)
+
+    def _handle_settings_click(self):
+        self._navigate(SETTINGS_ROUTE)
+
+    def _navigate(self, route):
+        if not route:
+            return
+        if hasattr(self, '_close_sidebar') and callable(self._close_sidebar):
+            try:
+                self._close_sidebar()
+            except Exception:
+                pass
+        if self.controller and hasattr(self.controller, 'show_screen'):
+            self.controller.show_screen(route)
+        else:
+            print(f'Navegar a: {route}')
+
+    def on_preferences_changed(self, prefs):
+        new_color = prefs.get('accent', self.header_color)
+        if new_color != self.header_color:
+            self.header_color = new_color
+            if self.controller and hasattr(self.controller, 'recreate_screen'):
+                self.controller.recreate_screen('home')
 
 
 if __name__ == "__main__":
